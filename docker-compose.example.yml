@@ -1,0 +1,88 @@
+# Sanitized example of the operations stack (monitoring, backups, alerts, updates).
+# Derived from the real configuration; every address, port, token and path is a placeholder.
+# Ports are bound to specific interfaces, never to 0.0.0.0.
+
+name: homelab-ops
+
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  uptime-kuma:
+    <<: *hardening
+    container_name: uptime-kuma
+    image: louislam/uptime-kuma:1          # major-version pin; upgrade deliberately
+    dns:
+      - ${DNS_PRIMARY}                      # internal resolver, so monitors see the LAN names
+      - ${DNS_SECONDARY}
+    ports:
+      - "127.0.0.1:${KUMA_PORT}:3001"
+    volumes:
+      - ./data/uptime-kuma:/app/data
+    networks: [ops]
+
+  duplicati:
+    <<: *hardening
+    container_name: duplicati
+    image: duplicati/duplicati:latest      # TODO: pin a version tag
+    environment:
+      - DUPLICATI__WEBSERVICE_PASSWORD=${DUPLICATI_WEBSERVICE_PASSWORD}
+      - TZ=${TZ}
+    ports:
+      - "127.0.0.1:${DUPLICATI_PORT}:8200"
+    volumes:
+      - ./data/duplicati/config:/config
+      - ./data/duplicati/data:/data
+      - ./backups/duplicati:/backups        # local destination (see README: 3-2-1)
+      - ${BACKUP_SOURCE_DIR}:/source:ro     # backup sources are read-only
+    networks: [ops]
+
+  ntfy:
+    <<: *hardening
+    container_name: ntfy
+    image: binwiederhier/ntfy
+    command: serve
+    environment:
+      - TZ=${TZ}
+      - NTFY_BASE_URL=https://${NTFY_HOSTNAME}
+      - NTFY_AUTH_FILE=/var/lib/ntfy/user.db
+      - NTFY_AUTH_DEFAULT_ACCESS=${NTFY_AUTH_DEFAULT_ACCESS}   # deny-by-default; grant per topic
+      - NTFY_CACHE_FILE=/var/lib/ntfy/cache.db
+      - NTFY_BEHIND_PROXY=true               # TLS terminated by the reverse proxy
+    ports:
+      - "${NTFY_BIND_IP}:${NTFY_PORT}:80"    # LAN-only bind address
+    volumes:
+      - ./data/ntfy/lib:/var/lib/ntfy
+      - ./data/ntfy/etc:/etc/ntfy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--tries=1", "-O", "-", "http://localhost:80/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks: [ops]
+
+  watchtower:
+    <<: *hardening
+    container_name: watchtower
+    image: containrrr/watchtower:latest
+    environment:
+      - TZ=${TZ}
+      - WATCHTOWER_CLEANUP=true
+      - WATCHTOWER_MONITOR_ONLY=true          # report only; nothing is updated automatically
+      - WATCHTOWER_LABEL_ENABLE=true          # opt-in per container via label
+      - WATCHTOWER_SCHEDULE=0 0 6 * * 0      # Sunday 06:00, after the nightly host window
+      - WATCHTOWER_INCLUDE_STOPPED=false
+      - WATCHTOWER_ROLLING_RESTART=false
+      - WATCHTOWER_WARN_ON_HEAD_FAILURE=always
+      - WATCHTOWER_TIMEOUT=60s
+      - WATCHTOWER_DISABLE_CONTAINERS=${WATCHTOWER_EXCLUDE}   # stateful services: DBs, tunnels, DNS
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock   # root-equivalent access: see README trade-offs
+    networks: [ops]
+
+networks:
+  ops:
+    name: ops_net
